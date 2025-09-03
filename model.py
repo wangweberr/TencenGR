@@ -138,6 +138,7 @@ class BaselineModel(torch.nn.Module):
 
         self.userdnn = torch.nn.Linear(userdim, args.hidden_units)
         self.itemdnn = torch.nn.Linear(itemdim, args.hidden_units)
+        self.temp = 0.07  # InfoNCE temperature parameter
 
         self.last_layernorm = torch.nn.LayerNorm(args.hidden_units, eps=1e-8)
 
@@ -381,6 +382,35 @@ class BaselineModel(torch.nn.Module):
         neg_logits = neg_logits * loss_mask
 
         return pos_logits, neg_logits
+
+    def compute_infonce_loss(self, seq_embs, pos_embs, neg_embs, loss_mask):
+        """
+        计算InfoNCE损失
+        
+        Args:
+            seq_embs: 序列embedding，形状为 [batch_size, maxlen, hidden_units]
+            pos_embs: 正样本embedding，形状为 [batch_size, maxlen, hidden_units]
+            neg_embs: 负样本embedding，形状为 [batch_size, maxlen, hidden_units]
+            loss_mask: 损失掩码，形状为 [batch_size, maxlen]
+            
+        Returns:
+            loss: InfoNCE损失
+        """
+        hidden_size = neg_embs.size(-1)
+        seq_embs = seq_embs / seq_embs.norm(dim=-1, keepdim=True)
+        pos_embs = pos_embs / pos_embs.norm(dim=-1, keepdim=True)
+        pos_logits = F.cosine_similarity(seq_embs, pos_embs, dim=-1).unsqueeze(-1)
+        
+        neg_embs = neg_embs / neg_embs.norm(dim=-1, keepdim=True)
+        
+        neg_embedding_all = neg_embs.reshape(-1, hidden_size)
+        neg_logits = torch.matmul(seq_embs, neg_embedding_all.transpose(-1, -2))
+        
+        logits = torch.cat([pos_logits, neg_logits], dim=-1)
+        logits = logits[loss_mask.bool()] / self.temp
+        labels = torch.zeros(logits.size(0), device=logits.device, dtype=torch.int64)
+        loss = F.cross_entropy(logits, labels)
+        return loss
 
     def predict(self, log_seqs, seq_feature, mask):
         """
